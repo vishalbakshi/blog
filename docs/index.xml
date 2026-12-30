@@ -10,7 +10,220 @@
 <atom:link href="https://vishalbakshi.github.io/blog/index.xml" rel="self" type="application/rss+xml"/>
 <description>Machine Learning blog by Vishal Bakshi</description>
 <generator>quarto-1.7.32</generator>
-<lastBuildDate>Tue, 06 Oct 2026 07:00:00 GMT</lastBuildDate>
+<lastBuildDate>Wed, 30 Dec 2026 08:00:00 GMT</lastBuildDate>
+<item>
+  <title>Does Quail Snapshot Your Table When You GROUP BY an AI Answer?</title>
+  <dc:creator>Vishal Bakshi</dc:creator>
+  <link>https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/</link>
+  <description><![CDATA[ 
+
+
+
+
+<p>A viewer left a good question on <a href="https://www.youtube.com/watch?v=No8AL5yg_vk">my video about AI functions in SQL</a> with <a href="https://github.com/fsdatalab/quail">Quail</a>:</p>
+<blockquote class="blockquote">
+<p>Cool video.. I’m more interested in how the query is performing that much faster. For example, for your first question first it needs to run every row of s.title to get things in text then group by based on that. Does it mean that it will create an intermediate snapshot of the table for performing aggregator functions?</p>
+</blockquote>
+<p>I’m not familiar with Quail’s internals, so I ran the query again with Claude’s help and recorded every file it made. You can click through each step, with the real data, in the <a href="http://vishalbakshi.com/retrieval-evals/#youtube-shorts-evals/trace">interactive version</a>.</p>
+<p>The short answer: I found no snapshot of the whole table, and none for the <code>GROUP BY</code>. Quail did make a few short-lived files to pass data to and from the model.</p>
+<section id="the-query" class="level2">
+<h2 class="anchored" data-anchor-id="the-query">The query</h2>
+<p>This is the first query from the video. For each of my YouTube Shorts, it asks a model: does the first line ask the viewer a question? Then it groups by the yes/no answer and averages how much of each Short people watched.</p>
+<div class="sourceCode" id="cb1" style="background: #f1f3f5;"><pre class="sourceCode sql code-with-copy"><code class="sourceCode sql"><span id="cb1-1"><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">SELECT</span> AI.<span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">IF</span>(PROMPT(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">'Does the first line of this transcript ask the viewer a question? {0}'</span>, s.transcript)) <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">AS</span> opens_with_question,</span>
+<span id="cb1-2">       <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">COUNT</span>(<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span>) <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">AS</span> shorts,</span>
+<span id="cb1-3">       <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">AVG</span>(s.avg_pct_viewed) <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">AS</span> avg_pct_viewed,</span>
+<span id="cb1-4">       <span class="fu" style="color: #4758AB;
+background-color: null;
+font-style: inherit;">AVG</span>(s.engaged_pct) <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">AS</span> engaged_pct</span>
+<span id="cb1-5"><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">FROM</span> shorts s</span>
+<span id="cb1-6"><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">WHERE</span> s.avg_pct_viewed <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">IS</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">NOT</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">NULL</span></span>
+<span id="cb1-7"><span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">GROUP</span> <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">BY</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span></span></code></pre></div>
+<p>I used Quail 0.2.0, the same version as in the video, with a smaller model (LFM2 2.6B) and a smaller GPU (L40S) to save money.</p>
+</section>
+<section id="the-plan" class="level2">
+<h2 class="anchored" data-anchor-id="the-plan">The plan</h2>
+<p>Quail prints its plan before it runs. You read it from the bottom up.</p>
+<p>Reading the SQL, I thought the AI call happened as part of the <code>GROUP BY</code>. The plan shows two separate steps: first the model answers for every row, then <code>GROUP BY</code> uses those answers.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="plan.png" class="lightbox" data-gallery="quarto-lightbox-gallery-1" title="The plan, read from the bottom up"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/plan.png" class="img-fluid figure-img" style="width:60.0%" alt="The plan, read from the bottom up"></a></p>
+<figcaption>The plan, read from the bottom up</figcaption>
+</figure>
+</div>
+</section>
+<section id="where-runs-first" class="level2">
+<h2 class="anchored" data-anchor-id="where-runs-first">WHERE runs first</h2>
+<p>Before the model does anything, <code>WHERE</code> runs. 52 Shorts go in and 47 come out.</p>
+<p>The 5 it drops have no watch data. The model never sees them, so no GPU time is spent on them.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="where.png" class="lightbox" data-gallery="quarto-lightbox-gallery-2" title="The 5 Shorts that WHERE drops"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/where.png" class="img-fluid figure-img" style="width:60.0%" alt="The 5 Shorts that WHERE drops"></a></p>
+<figcaption>The 5 Shorts that WHERE drops</figcaption>
+</figure>
+</div>
+</section>
+<section id="two-programs" class="level2">
+<h2 class="anchored" data-anchor-id="two-programs">Two programs</h2>
+<p>I didn’t expect this part: the query uses two running programs on the same machine.</p>
+<p>One runs the SQL. The other holds the model on the GPU. They can’t see each other’s memory, so they pass small files back and forth.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="two-programs.png" class="lightbox" data-gallery="quarto-lightbox-gallery-3" title="What each program does, and the files they pass"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/two-programs.png" class="img-fluid figure-img" style="width:60.0%" alt="What each program does, and the files they pass"></a></p>
+<figcaption>What each program does, and the files they pass</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-closest-thing-to-a-snapshot" class="level2">
+<h2 class="anchored" data-anchor-id="the-closest-thing-to-a-snapshot">The closest thing to a snapshot</h2>
+<p>The rows that pass <code>WHERE</code> go to the GPU program in four files. This is the closest thing to a snapshot I found.</p>
+<p>It’s a temporary copy of the 47 rows, but only what the model needs: transcripts and row numbers. The watch numbers aren’t in it. Each file lasted under 3 milliseconds.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="to-gpu.png" class="lightbox" data-gallery="quarto-lightbox-gallery-4" title="The four files sent to the GPU program"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/to-gpu.png" class="img-fluid figure-img" style="width:60.0%" alt="The four files sent to the GPU program"></a></p>
+<figcaption>The four files sent to the GPU program</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-model-answers" class="level2">
+<h2 class="anchored" data-anchor-id="the-model-answers">The model answers</h2>
+<p>The viewer also asked how it’s so fast. This looks like a big part of it, though I didn’t time the query without it.</p>
+<p>Every Short gets its own prompt, but the GPU doesn’t go one at a time. It handled all 47 as one batch: 19,776 tokens in 0.76 seconds, after the model had loaded.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="answers.png" class="lightbox" data-gallery="quarto-lightbox-gallery-5" title="Some of the 47 answers"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/answers.png" class="img-fluid figure-img" style="width:60.0%" alt="Some of the 47 answers"></a></p>
+<figcaption>Some of the 47 answers</figcaption>
+</figure>
+</div>
+</section>
+<section id="an-answer-becomes-a-column" class="level2">
+<h2 class="anchored" data-anchor-id="an-answer-becomes-a-column">An answer becomes a column</h2>
+<p>The model doesn’t write a sentence. Quail compares its score for “yes” with its score for “no” and keeps the higher one.</p>
+<p>Only those answers come back. The main program matches each one to its row, and now it’s a column.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="from-gpu.png" class="lightbox" data-gallery="quarto-lightbox-gallery-6" title="The five files sent back"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/from-gpu.png" class="img-fluid figure-img" style="width:60.0%" alt="The five files sent back"></a></p>
+<figcaption>The five files sent back</figcaption>
+</figure>
+</div>
+</section>
+<section id="group-by" class="level2">
+<h2 class="anchored" data-anchor-id="group-by">GROUP BY</h2>
+<p>So this is what <code>GROUP BY</code> reads: 47 rows and 3 columns. Two are numbers that were already in my data. One is the model’s answer.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="group-by-reads.png" class="lightbox" data-gallery="quarto-lightbox-gallery-7" title="What GROUP BY reads"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/group-by-reads.png" class="img-fluid figure-img" style="width:60.0%" alt="What GROUP BY reads"></a></p>
+<figcaption>What GROUP BY reads</figcaption>
+</figure>
+</div>
+<p>The AI work stops here. From this point on, Quail calculates the <code>GROUP BY</code> with plain arithmetic. It sorts the rows into a “no” pile and a “yes” pile, counts them, and takes the averages. This is ordinary database work, done by <a href="https://datafusion.apache.org/">DataFusion</a>, the engine Quail is built on.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="group-by.png" class="lightbox" data-gallery="quarto-lightbox-gallery-8" title="Counting and averaging each pile"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/group-by.png" class="img-fluid figure-img" style="width:60.0%" alt="Counting and averaging each pile"></a></p>
+<figcaption>Counting and averaging each pile</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-result" class="level2">
+<h2 class="anchored" data-anchor-id="the-result">The result</h2>
+<p>38 Shorts don’t open with a question and 9 do:</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th style="text-align: left;">opens_with_question</th>
+<th style="text-align: right;">shorts</th>
+<th style="text-align: right;">avg_pct_viewed</th>
+<th style="text-align: right;">engaged_pct</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">no</td>
+<td style="text-align: right;">38</td>
+<td style="text-align: right;">38.03</td>
+<td style="text-align: right;">43.25</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">yes</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">11.84</td>
+<td style="text-align: right;">32.21</td>
+</tr>
+</tbody>
+</table>
+<p>Because this is a smaller model than the one in the video, some answers differ, so don’t read much into the averages. I only wanted to see the steps. The math matches when I redo it without Quail.</p>
+</section>
+<section id="so-was-there-a-snapshot" class="level2">
+<h2 class="anchored" data-anchor-id="so-was-there-a-snapshot">So, was there a snapshot?</h2>
+<p>Not of the whole table, and not for the <code>GROUP BY</code>.</p>
+<p>There were 9 short-lived files, all for passing data to and from the model. A similar query without AI wrote none.</p>
+<div class="quarto-figure quarto-figure-center">
+<figure class="figure">
+<p><a href="snapshot.png" class="lightbox" data-gallery="quarto-lightbox-gallery-9" title="Every file, from the first one made to the result"><img src="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/snapshot.png" class="img-fluid figure-img" style="width:60.0%" alt="Every file, from the first one made to the result"></a></p>
+<figcaption>Every file, from the first one made to the result</figcaption>
+</figure>
+</div>
+<p>There are two limits to what this shows. I could only see files, not copies made in memory. And this is one small query: a much bigger table, a sort or a join could behave differently.</p>
+
+
+</section>
+
+ ]]></description>
+  <category>LLM</category>
+  <category>Quail</category>
+  <category>SQL</category>
+  <guid>https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/</guid>
+  <pubDate>Wed, 30 Dec 2026 08:00:00 GMT</pubDate>
+  <media:content url="https://vishalbakshi.github.io/blog/posts/2026-12-30-quail-snapshot/two-programs.png" medium="image" type="image/png" height="180" width="144"/>
+</item>
 <item>
   <title>Humility, Passion and Reframing Your Perspective</title>
   <dc:creator>Vishal Bakshi</dc:creator>
@@ -3556,193 +3769,6 @@ font-style: inherit;">in</span> runner:</span>
   <category>Miscellaneous</category>
   <guid>https://vishalbakshi.github.io/blog/posts/2026-08-21-nothingness/</guid>
   <pubDate>Fri, 21 Aug 2026 07:00:00 GMT</pubDate>
-</item>
-<item>
-  <title>The Normal Distribution, Part 1: Logarithmic Thinking</title>
-  <dc:creator>Vishal Bakshi</dc:creator>
-  <link>https://vishalbakshi.github.io/blog/posts/2026-08-17-normal-distribution/</link>
-  <description><![CDATA[ 
-
-
-
-
-<p>This is my first of a series of articles on one of the most fascinating concepts: the Normal distribution.</p>
-<p>You may know it by the more colloquial term “bell curve”.</p>
-<div class="quarto-figure quarto-figure-center">
-<figure class="figure">
-<p><a href="normal.png" class="lightbox" data-gallery="quarto-lightbox-gallery-1" title="Normal Distribution"><img src="https://vishalbakshi.github.io/blog/posts/2026-08-17-normal-distribution/normal.png" class="img-fluid figure-img" alt="Normal Distribution"></a></p>
-<figcaption>Normal Distribution</figcaption>
-</figure>
-</div>
-<p>Many things are (almost) normally distributed: population human height, population blood pressure, birth weights, annual rainfall, standardized test scores, shoes sizes, body temperature…the list goes on.</p>
-<p>I’ve spent about a dozen or so hours across three or four Claude Opus 4.6 High conversations this year thinking about and understanding the normal distribution. This series will give me an opportunity to share what I’ve learned and by extension, how I’m using the Normal Distribution as a metaphor for my life and career.</p>
-<p>While there are numerous mathematically heavy books on the topic, I wanted to find something more intuitive and accessible for non-mathematicians to guide my thinking and writing. Luckily, Claude found me this site: <a href="https://longintuition.com/2020/07/20/max-entropy-intuition">https://longintuition.com/2020/07/20/max-entropy-intuition</a>.</p>
-<p>In this article, I want to focus on logarithmic thinking, but instead of telling you, I want you to first experience it with me. It’ll feel silly but bear with me.</p>
-<section id="a-counting-exercise" class="level2">
-<h2 class="anchored" data-anchor-id="a-counting-exercise">A counting exercise</h2>
-<p>Do each of the following in order and out loud, and as you’re doing each, notice how it feels (easy, hard, tedious, relief, fun, annoying, etc.).</p>
-<ul>
-<li>count to one.</li>
-<li>count to ten.</li>
-<li>count to one hundred.</li>
-</ul>
-<p>Each subsequent target is 10x the previous one (1 -&gt; 10 -&gt; 100). Counting to 10 should feel 10 times as effortful as counting to 1. And counting to 100 should feel ten times as effortful as counting to 10.</p>
-<p>But when I did this exercise, counting to 100 felt closer to 100x more tedious than counting to 10.</p>
-<p>Why?</p>
-</section>
-<section id="why-counting-feels-the-way-it-does" class="level2">
-<h2 class="anchored" data-anchor-id="why-counting-feels-the-way-it-does">Why counting feels the way it does</h2>
-<p>I don’t know for sure, but I can make an informed guess.</p>
-<p>I grew up in a schooling system where counting and number lines were the fundamental ways of approaching scale. I’m not alone! But we didn’t start that way as babies.</p>
-<p>Many years ago, I listened to an <a href="https://radiolab.org/podcast/91698-innate-numbers">NPR Radiolab episode called “Innate Numbers.”</a> They talk about how babies naturally think logarithmically:</p>
-<blockquote class="blockquote">
-<p>LULU: … the way that [babies are] actually experiencing quantities is not just a dumbed-down version of what adults do, it’s a completely different version of what adults do.</p>
-<p>STANISLAS DEHAENE: Mm-hmm. They seem to care about the logarithm of the number.</p>
-<p>LULU: Imagine in your head the distance between one and two</p>
-<p>ROBERT: Okay.</p>
-<p>LULU: What is that?</p>
-<p>ROBERT: One.</p>
-<p>LULU: Right. Now imagine the distance between eight and nine.</p>
-<p>ROBERT: One also.</p>
-<p>LULU: They feel like the same distance from each other.</p>
-<p>ROBERT: Yeah.</p>
-<p>LULU: Well, that’s because we think of numbers in these discrete, ordered chunks.</p>
-<p>STANISLAS DEHAENE: One, two, three, four.</p>
-<p>LULU: But now if you were to think about it logarithmically …</p>
-<p>STANISLAS DEHAENE: Like the baby.</p>
-<p>LULU: … the distance between one and two is huge! It’s this vast space. And the distance between eight and nine? Tiny.</p>
-<p>ROBERT: Why is that?</p>
-<p>LULU: Well, because one to two is doubling.</p>
-<p>ROBERT: Ah, interesting.</p>
-<p>LULU: But eight to nine …</p>
-<p>STANISLAS DEHAENE: It’s a ratio of close to one. Like, only one point something.</p>
-<p>ROBERT: Huh.</p>
-<p>LULU: Now here’s the spooky thing about this: you might think what must happen is that eventually as we grow up, we just naturally switch from logarithmic thinking to the numbers we all know now.</p>
-<p>ROBERT: Uh-huh?</p>
-<p>STANISLAS DEHAENE: But this is not true.</p>
-<p>LULU: According to Stan, if left to your own devices, you’d never switch.</p>
-<p>ROBERT: What do you mean?</p>
-<p>LULU: You would stay in this logarithmic world forever</p>
-</blockquote>
-</section>
-<section id="division-is-my-way-in" class="level2">
-<h2 class="anchored" data-anchor-id="division-is-my-way-in">Division is my way in</h2>
-<p>Claude Opus 4.6 High tried different approaches to convince me that my experience of the effort required to count to 1, 10 and 100 should match the actual scale from 1 to 10 to 100.</p>
-<p>One such approach:</p>
-<p>Imagine there are three bags, each with 100 marbles. You draw one marble from each. In each case, the first marble you draw is red.</p>
-<p>Bag A: 1 red marble, 99 other (1% chance).</p>
-<p>Bag B: 10 red marbles, 90 other (10% chance).</p>
-<p>Bag C: 100 red marbles (100% chance)</p>
-<div class="quarto-figure quarto-figure-center">
-<figure class="figure">
-<p><a href="bags.png" class="lightbox" data-gallery="quarto-lightbox-gallery-2" title="Bags of marbles (1%, 10% and 100% chance of picking a red marble)"><img src="https://vishalbakshi.github.io/blog/posts/2026-08-17-normal-distribution/bags.png" class="img-fluid figure-img" alt="Bags of marbles (1%, 10% and 100% chance of picking a red marble)"></a></p>
-<figcaption>Bags of marbles (1%, 10% and 100% chance of picking a red marble)</figcaption>
-</figure>
-</div>
-<p>Claude: How surprised would you be that you drew a red from each Bag?</p>
-<p>Me: If I’m being honest the probability jump visualy from 10% to 100% seems way more than the jump from 1% to 10%. How do we get me to see that it’s the same?</p>
-<p>Claude: ~probably sighing~</p>
-<p>What we found is that division is my way into logarithmic thinking.</p>
-<p>Multiplication (1 -&gt; 10 -&gt; 100), to me, doesn’t feel logarithmic even when it is. Not when counting out loud, and not when looking at a simple visual.</p>
-<p>However, the decrease in counting effort from 100 to 10 did feel like the decrease in counting effort from 10 to 1. In other words: the relief I’d feel if I had to count to 1 (instead of 10) feels the same as the relief I’d feel counting to 10 (instead of 100).</p>
-<p>I finally tangibly, felt logarithmic thinking. Maybe for the first time in my adult life.</p>
-<p>(Yes this was a spiritual experience).</p>
-<p>But what is the point of all this other than having you and I feel silly when counting numbers?</p>
-<p>Information! Specifically, how to measure surprise.</p>
-</section>
-<section id="p-how-far-from-we-are-from-certainty" class="level2">
-<h2 class="anchored" data-anchor-id="p-how-far-from-we-are-from-certainty">1/p: how far from we are from certainty</h2>
-<p>Let’s go back to the three bags.</p>
-<div class="quarto-figure quarto-figure-center">
-<figure class="figure">
-<p><a href="bags.png" class="lightbox" data-gallery="quarto-lightbox-gallery-3" title="Three Bags"><img src="https://vishalbakshi.github.io/blog/posts/2026-08-17-normal-distribution/bags.png" class="img-fluid figure-img" alt="Three Bags"></a></p>
-<figcaption>Three Bags</figcaption>
-</figure>
-</div>
-<p>The likelihood of pulling a red marble on the first draw from bag A is 1%. How surprised would you be if you drew a red from Bag A on your first draw? Very surprised.</p>
-<p>From Bag B? Pretty surprised.</p>
-<p>From Bag C? Not surprised at all.</p>
-<p>How do we quantify “very”, “pretty” and “not” surprised?</p>
-<p>One such way is to measure our surprise is to ask: how much more likely is certainty (100%) than the initial probability (1%, 10% or 100%)?</p>
-<p>The initial probability for drawing a red from bag A is 1%. When we actually draw the red, the probability of drawing it is now 100% (i.e.&nbsp;it already happened).</p>
-<p>Mathematically: if p is the initial probability, 1/p is how much more likely certainty is than the initial probability.</p>
-<p>1 / 0.01 = 100: certainty (100%) is 100 times the initial probability (1%).</p>
-<p>1 / 0.1 = 10: certainty is 10 times the initial probability (10%).</p>
-<p>1 / 1 = 1: certainty is 1 times the initial probability (100%).</p>
-</section>
-<section id="more-complex-examples" class="level2">
-<h2 class="anchored" data-anchor-id="more-complex-examples">More complex examples</h2>
-<p>Suppose you’re an engineer and you have stand-up tomorrow. Most likely, you will experience stand-up-like things at the meeting. It’s unlikely that you will hear an announcement that the CEO resigned or that your manager was fired.</p>
-<p>Before an event happens, you assign it some probability in your head, even if you don’t realize you’re doing it. It’s why we experience surprise when something unexpected happens!</p>
-<p>Say you assign the probability of “standup-like-things happening” at stand-up tomorrow as 95%, hearing news of the CEO resigning at 1% and hearing that your manager was fired at 4%.</p>
-<p>Calculating 1/p:</p>
-<p>1 / 0.95 = 1.05</p>
-<p>1 / 0.01 = 100</p>
-<p>1 / 0.04 = 25</p>
-<p>If stand-up-like things happen, certainty was 1.05 times the initial probability. You’re not very surprised. It was almost guaranteed to happen.</p>
-<p>If you hear the CEO is resigning, the certainty of that information event is a hundred times the initial probability. You’re extremely surprised.</p>
-<p>And if you hear your manager was fired, that event happening is 25 times its initial probability. A very surprising experience.</p>
-</section>
-<section id="why-using-1p-isnt-ideal-for-complex-scenarios" class="level2">
-<h2 class="anchored" data-anchor-id="why-using-1p-isnt-ideal-for-complex-scenarios">Why using 1/p isn’t ideal for complex scenarios</h2>
-<p>If you experience only one event every day (are you a subatomic particle?), and want to compare your experience across days, 1/p works for your purposes.</p>
-<p>Day 1: standup-like-things happen (1/p = 1.05).</p>
-<p>Day 2: CEO resigns (1/p = 100).</p>
-<p>Day 2 was almost 100 times as unexpected as Day 1.</p>
-<p>As soon as you start experiencing and comparing multiple events across days, 1/p becomes problematic:</p>
-<p>Suppose that 1/p for many events in Day 1 is: [1.05, 10.6, 20, 100, 45.7, 1.25, 2.04, 3.5, 300 (yikes!)]</p>
-<p>And 1/p for events in Day 2: [1.05, 1.10, 1.05, 35]</p>
-<p>We can multiply together the 1/p ratios to get one value for each day.</p>
-<p>Day 1: 2,723,772,555</p>
-<p>Day 2: 42.4</p>
-<p>Was Day 1 truly sixty-four million times as unexpected as Day 2? Or did it just have 2.5x the number of events, many of them being very unlikely?</p>
-<p>Multiplication compounds quickly. So we can’t differentiate an increase in the amount of events from an increase in their unexpectedness.</p>
-<p>Addition compounds slower. How do we convert multiplication into addition?</p>
-</section>
-<section id="enter-the-logarithm" class="level2">
-<h2 class="anchored" data-anchor-id="enter-the-logarithm">Enter the logarithm</h2>
-<div class="quarto-figure quarto-figure-center">
-<figure class="figure">
-<p><a href="log-aura.png" class="lightbox" data-gallery="quarto-lightbox-gallery-4" title="aura"><img src="https://vishalbakshi.github.io/blog/posts/2026-08-17-normal-distribution/log-aura.png" class="img-fluid figure-img" alt="aura"></a></p>
-<figcaption>aura</figcaption>
-</figure>
-</div>
-<p>Logarithm asks: how many times does the base multiply into the argument?</p>
-<p>log base 2 of 2 asks: how many times does 2 multiply into 2? The answer: 1.</p>
-<p>log base 2 of 4 asks: how many times does 2 multiply into 4? The answer: 2.</p>
-<p>log base 2 of 8 asks: how many times does 2 multiply into 8? The answer: 3.</p>
-<p>Notice the pattern:</p>
-<p>log(2) = 1</p>
-<p>log(4) = 2</p>
-<p>log(8) = 3</p>
-<p>8 = 2 x 4</p>
-<p>log(8) = log(2) + log(4) = 1 + 2 = 3</p>
-<p>Multiplication (2 x 4) converted to addition (1 + 2)!</p>
-<p>Let’s now compare the unexpectedness of our days using log(1/p):</p>
-<p>Day 1: log(1.05) + log(10.6) + log(20) + log(100) + log(45.7) + log(1.25) + log(2.04) + log(3.5) + log(300) = 31.3</p>
-<p>Day 2: log(1.05) + log(1.10) + log(1.05) + log(35) = 5.4</p>
-<p>Day 1 was six times as unexpected as Day 2. Adding an event now adds linearly to the unexpectedness of that day!</p>
-<p>This process of converting multiplication into addition is called linearization. We use our linear scale for counting and quantifying so that we can move up and down the number line in discrete, equal chunks, so that adding an event adds its impact on the day.</p>
-</section>
-<section id="why-base-2" class="level2">
-<h2 class="anchored" data-anchor-id="why-base-2">Why base 2?</h2>
-<p>An event has two possible states: it happened or it didn’t happen. Encoding that numerically, we get a bit: 1 if it happened, 0 if it didn’t happen.</p>
-<p>The amount of unexpectedness (sum of log(1/p)) of an event is information measured in bits.</p>
-<p>31.3 bits can roughly be interpreted as: if you had a list of 2,723,772,555 items, one of them being the sequence of events that happened on Day 1, it would take 31.3 halvings (i.e.&nbsp;cutting the list in two) to boil it down to that one item that happened. That’s a lot of possibilities and a lot of unexpectedness for that one sequence of events to happen!</p>
-</section>
-<section id="whats-next" class="level2">
-<h2 class="anchored" data-anchor-id="whats-next">What’s next?</h2>
-<p>So, where’s the Normal distribution? If you’re following along with the supplemental reading, we’re about 20% through the text. In future articles, I’ll navigate through the meaning of entropy, why it’s maximization is important, how that leads us to probability distributions, and all the way to our final destination: the Normal distribution.</p>
-<p>The capstone article to this series is where I’ll share my thoughts on how I think of life, career, and work experiences using the Normal distribution as a metaphor.</p>
-
-
-</section>
-
- ]]></description>
-  <category>Career</category>
-  <category>Normal Distribution</category>
-  <guid>https://vishalbakshi.github.io/blog/posts/2026-08-17-normal-distribution/</guid>
-  <pubDate>Mon, 17 Aug 2026 07:00:00 GMT</pubDate>
 </item>
 </channel>
 </rss>
